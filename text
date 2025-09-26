@@ -1,0 +1,130 @@
+# main.py
+from fastapi import FastAPI
+from pydantic import BaseModel
+from fractions import Fraction
+import random
+import pandas as pd
+from typing import Literal, Dict
+
+app = FastAPI(title="Chatbot Fracciones - operaciones básicas")
+
+# --------- Esquemas Pydantic ----------
+class FractionsRequest(BaseModel):
+    numerador1: int
+    denominador1: int
+    numerador2: int
+    denominador2: int
+    operacion: Literal["sumar", "restar", "multiplicar", "dividir"]
+
+class ChatbotResponse(BaseModel):
+    expresion: str
+    resultado_simplificado: str
+    pasos: str
+
+# --------- Funciones utilitarias ----------
+def safe_fraction(n: int, d: int) -> Fraction:
+    if d == 0:
+        raise ValueError("Denominador no puede ser 0.")
+    return Fraction(n, d)
+
+def operar(fr1: Fraction, fr2: Fraction, operacion: str) -> Dict[str, str]:
+    # Realiza la operación y genera pasos
+    if operacion == "sumar":
+        res = fr1 + fr2
+        pasos = (f"Suma: {fr1} + {fr2} = {fr1.numerator*res.denominator//res.denominator}/{res.denominator} (intermedio)\n"
+                 f"Explicación simple: lleva a común denominador y suma numeradores.\n")
+    elif operacion == "restar":
+        res = fr1 - fr2
+        pasos = "Resta: convertir a común denominador y restar numeradores."
+    elif operacion == "multiplicar":
+        res = fr1 * fr2
+        pasos = f"Multiplicación: multiplicar numeradores y denominadores: {fr1.numerator}*{fr2.numerator}/{fr1.denominator}*{fr2.denominator}."
+    elif operacion == "dividir":
+        if fr2 == 0:
+            raise ZeroDivisionError("División por cero (la segunda fracción es 0).")
+        res = fr1 / fr2
+        pasos = "División: multiplicar la primera fracción por el inverso de la segunda (recíproco)."
+    else:
+        raise ValueError("Operación no soportada.")
+    return {
+        "resultado": str(res),  # Fraction.__str__ ya lo deja simplificado
+        "pasos": pasos
+    }
+
+# --------- Endpoint principal (chatbot) ----------
+@app.post("/operar/", response_model=ChatbotResponse)
+def operar_fracciones(req: FractionsRequest):
+    try:
+        f1 = safe_fraction(req.numerador1, req.denominador1)
+        f2 = safe_fraction(req.numerador2, req.denominador2)
+    except ValueError as e:
+        return {"expresion":"", "resultado_simplificado":"", "pasos": f"Error: {str(e)}"}
+
+    try:
+        r = operar(f1, f2, req.operacion)
+    except ZeroDivisionError as e:
+        return {"expresion":"", "resultado_simplificado":"", "pasos": f"Error: {str(e)}"}
+
+    expresion = f"({f1}) {req.operacion} ({f2})"
+    return {
+        "expresion": expresion,
+        "resultado_simplificado": r["resultado"],
+        "pasos": r["pasos"]
+    }
+
+# --------- Endpoint para descargar/mostrar dataset generado ----------
+@app.get("/dataset/")
+def obtener_dataset():
+    """
+    Genera (si no existe) y devuelve un dataset en memoria con >=100 casos.
+    Cada fila contiene: numeradores, denominadores, operación, resultado, pasos.
+    """
+    df = generar_dataset(n_casos=120)  # por seguridad generamos 120
+    return df.to_dict(orient="records")
+
+# --------- Generador de dataset ----------
+def generar_dataset(n_casos: int = 100) -> pd.DataFrame:
+    random.seed(42)
+    rows = []
+    ops = ["sumar", "restar", "multiplicar", "dividir"]
+    while len(rows) < n_casos:
+        # generar fracciones con denominadores entre 1 y 12 y numeradores entre -12 y 12 (evitar denominador 0)
+        n1 = random.randint(-12, 12)
+        d1 = random.randint(1, 12)
+        n2 = random.randint(-12, 12)
+        d2 = random.randint(1, 12)
+
+        op = random.choice(ops)
+        # evitar caso inválido: dividir por 0 (ya los denominadores no son 0, pero la fracción puede ser 0)
+        f1 = Fraction(n1, d1)
+        f2 = Fraction(n2, d2)
+
+        # si operación es dividir y f2 == 0, saltar
+        if op == "dividir" and f2 == 0:
+            continue
+
+        try:
+            resultado = operar(f1, f2, op)["resultado"]
+            pasos = operar(f1, f2, op)["pasos"]
+        except Exception:
+            continue
+
+        rows.append({
+            "numerador1": n1,
+            "denominador1": d1,
+            "numerador2": n2,
+            "denominador2": d2,
+            "operacion": op,
+            "pregunta": f"{n1}/{d1} {op} {n2}/{d2}",
+            "respuesta_correcta": resultado,
+            "pasos": pasos
+        })
+
+    df = pd.DataFrame(rows[:n_casos])
+    return df
+
+# Si se ejecuta localmente, permite crear el CSV
+if __name__ == "__main__":
+    df = generar_dataset(120)
+    df.to_csv("dataset_fracciones.csv", index=False)
+    print("Dataset guardado en dataset_fracciones.csv (120 casos).")
